@@ -19,9 +19,6 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Build RRO Overlay APKs (AOSP & Xiaomi)
         run: |
           BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/34.* | tail -n 1)
@@ -51,7 +48,7 @@ jobs:
           $BUILD_TOOLS/apksigner sign --ks build_overlay/debug.keystore --ks-pass pass:android --out app/src/main/assets/overlay_xiaomi.apk build_overlay/overlay-xiaomi-aligned.apk
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.5'
 

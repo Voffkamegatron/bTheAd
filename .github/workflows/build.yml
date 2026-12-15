@@ -174,6 +174,161 @@ jobs:
               }
           }
           EOF
+          cat << 'EOF' > app/src/main/java/com/example/btheadset/BtHeadsetController.kt
+          package com.example.btheadset
+
+          import android.annotation.SuppressLint
+          import android.bluetooth.BluetoothAdapter
+          import android.bluetooth.BluetoothDevice
+          import android.bluetooth.BluetoothManager
+          import android.bluetooth.BluetoothProfile
+          import android.content.Context
+          import android.media.AudioManager
+
+          class BtHeadsetController(private val context: Context) {
+
+              companion object {
+                  const val A2DP_SINK = 11
+                  const val AVRCP_CONTROLLER = 12
+                  const val HEADSET_CLIENT = 16
+              }
+
+              private val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+              private val adapter: BluetoothAdapter? = btManager.adapter
+              private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+              private var a2dpSinkProxy: BluetoothProfile? = null
+              private var hfpClientProxy: BluetoothProfile? = null
+
+              fun initProfiles(onStatusUpdated: (String) -> Unit) {
+                  val bt = adapter ?: run {
+                      onStatusUpdated("Bluetooth недоступен")
+                      return
+                  }
+
+                  bt.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
+                      override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+                          a2dpSinkProxy = proxy
+                          onStatusUpdated("A2DP Sink: активен")
+                      }
+
+                      override fun onServiceDisconnected(profile: Int) {
+                          a2dpSinkProxy = null
+                          onStatusUpdated("A2DP Sink: отключен")
+                      }
+                  }, A2DP_SINK)
+
+                  bt.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
+                      override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+                          hfpClientProxy = proxy
+                          onStatusUpdated("HFP Client: активен (QTI Safe)")
+                      }
+
+                      override fun onServiceDisconnected(profile: Int) {
+                          hfpClientProxy = null
+                          onStatusUpdated("HFP Client: отключен")
+                      }
+                  }, HEADSET_CLIENT)
+              }
+
+              @SuppressLint("MissingPermission")
+              fun setHeadsetDeviceName(newName: String): Boolean {
+                  return try {
+                      adapter?.name = newName
+                      true
+                  } catch (e: Exception) {
+                      false
+                  }
+              }
+
+              @SuppressLint("MissingPermission")
+              fun getDeviceName(): String = adapter?.name ?: "Unknown"
+
+              fun prepareSafeAudioRoute() {
+                  try {
+                      if (audioManager.isBluetoothScoOn) {
+                          audioManager.stopBluetoothSco()
+                      }
+                      audioManager.isSpeakerphoneOn = false
+                  } catch (_: Exception) {
+                  }
+              }
+
+              @SuppressLint("MissingPermission")
+              fun connectToSourceDevice(device: BluetoothDevice) {
+                  prepareSafeAudioRoute()
+                  try {
+                      a2dpSinkProxy?.let { proxy ->
+                          val connectMethod = proxy.javaClass.getMethod("connect", BluetoothDevice::class.java)
+                          connectMethod.invoke(proxy, device)
+                      }
+                      hfpClientProxy?.let { proxy ->
+                          val connectMethod = proxy.javaClass.getMethod("connect", BluetoothDevice::class.java)
+                          connectMethod.invoke(proxy, device)
+                      }
+                  } catch (e: Exception) {
+                      e.printStackTrace()
+                  }
+              }
+
+              @SuppressLint("MissingPermission")
+              fun answerIncomingCall(device: BluetoothDevice): Boolean {
+                  return try {
+                      val proxy = hfpClientProxy ?: return false
+                      val acceptCall = proxy.javaClass.getMethod("acceptCall", BluetoothDevice::class.java, Int::class.javaPrimitiveType)
+                      acceptCall.invoke(proxy, device, 0)
+                      true
+                  } catch (e: Exception) {
+                      false
+                  }
+              }
+
+              @SuppressLint("MissingPermission")
+              fun rejectOrHangupCall(device: BluetoothDevice): Boolean {
+                  return try {
+                      val proxy = hfpClientProxy ?: return false
+                      val terminateCall = proxy.javaClass.getMethod("terminateCall", BluetoothDevice::class.java, Int::class.javaPrimitiveType)
+                      terminateCall.invoke(proxy, device, 0)
+                      true
+                  } catch (e: Exception) {
+                      false
+                  }
+              }
+
+              @SuppressLint("MissingPermission")
+              fun getConnectedDevices(): List<BluetoothDevice> {
+                  val list = mutableListOf<BluetoothDevice>()
+                  a2dpSinkProxy?.connectedDevices?.let { list.addAll(it) }
+                  hfpClientProxy?.connectedDevices?.forEach { dev ->
+                      if (list.none { it.address == dev.address }) list.add(dev)
+                  }
+                  return list
+              }
+
+              fun getDiagnosticsReport(): String {
+                  val sb = StringBuilder()
+                  sb.appendLine("Bluetooth: ${if (adapter?.isEnabled == true) "ВКЛ" else "ВЫКЛ"}")
+                  sb.appendLine("Имя гарнитуры: ${getDeviceName()}")
+                  sb.appendLine("Модуль v2.5: ${if (ModuleManager.isModuleInstalled()) "Установлен" else "Не установлен"}")
+                  sb.appendLine("A2DP Sink (11): ${if (a2dpSinkProxy != null) "OK" else "Нет"}")
+                  sb.appendLine("HFP Client (16): ${if (hfpClientProxy != null) "OK" else "Нет"}")
+
+                  val wbsProp = ModuleManager.runRootCommand("getprop persist.vendor.bt.hfp.wbs").trim()
+                  val a2dpProp = ModuleManager.runRootCommand("getprop bluetooth.profile.a2dp.sink.enabled").trim()
+                  val hfpProp = ModuleManager.runRootCommand("getprop bluetooth.profile.hfp.hf.enabled").trim()
+
+                  sb.appendLine("prop a2dp.sink: ${a2dpProp.ifEmpty { "не задано" }}")
+                  sb.appendLine("prop hfp.hf: ${hfpProp.ifEmpty { "не задано" }}")
+                  sb.appendLine("prop vendor.wbs: ${wbsProp.ifEmpty { "по умолчанию" }}")
+                  return sb.toString()
+              }
+
+              fun release() {
+                  a2dpSinkProxy?.let { adapter?.closeProfileProxy(A2DP_SINK, it) }
+                  hfpClientProxy?.let { adapter?.closeProfileProxy(HEADSET_CLIENT, it) }
+              }
+          }
+          EOF
 
 
       - name: Set up JDK 17

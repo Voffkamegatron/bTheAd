@@ -1,4 +1,4 @@
-name: Build BT Headset Mode v2.5
+name: Build BT Headset Mode v2.6
 
 on:
   push:
@@ -13,323 +13,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Unzip project
-        run: unzip -o BtHeadsetMode-v2.5-Universal.zip
-
-      - name: Fix ModuleManager.kt
+      - name: Unzip project if uploaded as archive
         run: |
-          cat << 'EOF' > app/src/main/java/com/example/btheadset/ModuleManager.kt
-          package com.example.btheadset
-
-          import android.content.Context
-          import java.io.DataOutputStream
-          import java.io.File
-
-          object ModuleManager {
-              private const val MODULE_ID = "bt_headset_universal"
-              private const val MODULE_DIR = "/data/adb/modules/$MODULE_ID"
-
-              fun isRootAvailable(): Boolean {
-                  return try {
-                      val process = Runtime.getRuntime().exec("su")
-                      val os = DataOutputStream(process.outputStream)
-                      os.writeBytes("id\nexit\n")
-                      os.flush()
-                      process.waitFor() == 0
-                  } catch (e: Exception) {
-                      false
-                  }
-              }
-
-              fun isModuleInstalled(): Boolean {
-                  return runRootCommand("[ -d $MODULE_DIR ] && echo yes || echo no").trim() == "yes"
-              }
-
-              fun installUniversalModule(context: Context): Pair<Boolean, String> {
-                  try {
-                      extractAssetIfExists(context, "overlay_aosp.apk", "/data/local/tmp/BtOverlayAOSP.apk")
-                      extractAssetIfExists(context, "overlay_xiaomi.apk", "/data/local/tmp/BtOverlayXiaomi.apk")
-
-                      val script = """
-                          mkdir -p $MODULE_DIR/system/product/overlay
-                          mkdir -p $MODULE_DIR/system/vendor/overlay
-
-                          cat << 'EOM' > $MODULE_DIR/module.prop
-          id=$MODULE_ID
-          name=BT Headset Mode Universal (v2.5 + QTI Fix)
-          version=v2.5
-          versionCode=25
-          author=BtHeadsetApp
-          description=Enables A2DP Sink & HFP Client on AOSP/MIUI with QTI bta_dm_pm_cback UBSan crash fix.
-          EOM
-
-                          cat << 'EOM' > $MODULE_DIR/system.prop
-          bluetooth.profile.a2dp.sink.enabled=true
-          bluetooth.profile.hfp.hf.enabled=true
-          bluetooth.profile.avrcp.controller.enabled=true
-          persist.vendor.bt.hfp.wbs=false
-          persist.bluetooth.hfp.wbs=false
-          persist.vendor.qcom.bluetooth.scram.enabled=false
-          persist.vendor.qcom.bluetooth.soc=cherokee
-          persist.vendor.btstack.enable.splita2dp=false
-          EOM
-
-                          cat << 'EOM' > $MODULE_DIR/post-fs-data.sh
-          #!/system/bin/sh
-          MODDIR=${'$'}{0%/*}
-
-          for CONF in /system/etc/bluetooth/bt_stack.conf /vendor/etc/bluetooth/bt_stack.conf; do
-              if [ -f "${'$'}CONF" ]; then
-                  TARGET="${'$'}MODDIR${'$'}CONF"
-                  mkdir -p "${'$'}(dirname "${'$'}TARGET")"
-                  cp -f "${'$'}CONF" "${'$'}TARGET"
-                  sed -i '/DisableSniffMode/d' "${'$'}TARGET"
-                  sed -i '/TraceConf/d' "${'$'}TARGET"
-                  echo "DisableSniffMode=true" >> "${'$'}TARGET"
-                  echo "TraceConf=false" >> "${'$'}TARGET"
-                  chmod 0644 "${'$'}TARGET"
-              fi
-          done
-          EOM
-                          chmod 0755 $MODULE_DIR/post-fs-data.sh
-
-                          if [ -f /data/local/tmp/BtOverlayAOSP.apk ]; then
-                              cp -f /data/local/tmp/BtOverlayAOSP.apk $MODULE_DIR/system/product/overlay/BtHeadsetOverlayAOSP.apk
-                              chmod 0644 $MODULE_DIR/system/product/overlay/BtHeadsetOverlayAOSP.apk
-                          fi
-
-                          if [ -f /data/local/tmp/BtOverlayXiaomi.apk ]; then
-                              cp -f /data/local/tmp/BtOverlayXiaomi.apk $MODULE_DIR/system/vendor/overlay/BtHeadsetOverlayXiaomi.apk
-                              chmod 0644 $MODULE_DIR/system/vendor/overlay/BtHeadsetOverlayXiaomi.apk
-                          fi
-
-                          rm -f /data/local/tmp/BtOverlayAOSP.apk /data/local/tmp/BtOverlayXiaomi.apk
-                          chcon -R u:object_r:system_file:s0 $MODULE_DIR 2>/dev/null || true
-                      """.trimIndent()
-
-                      runRootCommand(script)
-
-                      return if (isModuleInstalled()) {
-                          Pair(true, "Модуль v2.5 (с фиксом QTI HFP) установлен. Перезагрузите смартфон.")
-                      } else {
-                          Pair(false, "Не удалось записать файлы модуля в /data/adb/modules.")
-                      }
-                  } catch (e: Exception) {
-                      return Pair(false, "Ошибка установки: ${e.message}")
-                  }
-              }
-
-              private fun extractAssetIfExists(context: Context, assetName: String, destPath: String) {
-                  try {
-                      context.assets.open(assetName).use { input ->
-                          val tmp = File(context.cacheDir, assetName)
-                          tmp.outputStream().use { output -> input.copyTo(output) }
-                          runRootCommand("cp -f ${tmp.absolutePath} $destPath")
-                      }
-                  } catch (_: Exception) {
-                  }
-              }
-
-              fun uninstallModuleAndCleanCache(): Pair<Boolean, String> {
-                  return try {
-                      val cmd = """
-                          rm -rf $MODULE_DIR
-                          rm -rf /data/system/package_cache/*
-                          rm -rf /data/misc/bluedroid/*
-                          rm -rf /data/misc/bluetooth/*
-                      """.trimIndent()
-                      runRootCommand(cmd)
-                      Pair(true, "Модуль удалён, кэш пакетов и Bluetooth очищен. Перезагрузите телефон.")
-                  } catch (e: Exception) {
-                      Pair(false, "Ошибка удаления: ${e.message}")
-                  }
-              }
-
-              fun cleanBluetoothCacheOnly() {
-                  runRootCommand("killall com.android.bluetooth 2>/dev/null; rm -rf /data/misc/bluedroid/* /data/misc/bluetooth/*")
-              }
-
-              fun rebootDevice() {
-                  runRootCommand("svc power reboot || reboot")
-              }
-
-              fun runRootCommand(command: String): String {
-                  val output = StringBuilder()
-                  try {
-                      val process = Runtime.getRuntime().exec("su")
-                      val os = DataOutputStream(process.outputStream)
-                      os.writeBytes("$command\nexit\n")
-                      os.flush()
-                      process.inputStream.bufferedReader().use { reader ->
-                          var line: String?
-                          while (reader.readLine().also { line = it } != null) {
-                              output.append(line).append("\n")
-                          }
-                      }
-                      process.waitFor()
-                  } catch (e: Exception) {
-                      output.append("ERR: ${e.message}")
-                  }
-                  return output.toString()
-              }
-          }
-          EOF
-          cat << 'EOF' > app/src/main/java/com/example/btheadset/BtHeadsetController.kt
-          package com.example.btheadset
-
-          import android.annotation.SuppressLint
-          import android.bluetooth.BluetoothAdapter
-          import android.bluetooth.BluetoothDevice
-          import android.bluetooth.BluetoothManager
-          import android.bluetooth.BluetoothProfile
-          import android.content.Context
-          import android.media.AudioManager
-
-          class BtHeadsetController(private val context: Context) {
-
-              companion object {
-                  const val A2DP_SINK = 11
-                  const val AVRCP_CONTROLLER = 12
-                  const val HEADSET_CLIENT = 16
-              }
-
-              private val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-              private val adapter: BluetoothAdapter? = btManager.adapter
-              private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-
-              private var a2dpSinkProxy: BluetoothProfile? = null
-              private var hfpClientProxy: BluetoothProfile? = null
-
-              fun initProfiles(onStatusUpdated: (String) -> Unit) {
-                  val bt = adapter ?: run {
-                      onStatusUpdated("Bluetooth недоступен")
-                      return
-                  }
-
-                  bt.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
-                      override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
-                          a2dpSinkProxy = proxy
-                          onStatusUpdated("A2DP Sink: активен")
-                      }
-
-                      override fun onServiceDisconnected(profile: Int) {
-                          a2dpSinkProxy = null
-                          onStatusUpdated("A2DP Sink: отключен")
-                      }
-                  }, A2DP_SINK)
-
-                  bt.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
-                      override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
-                          hfpClientProxy = proxy
-                          onStatusUpdated("HFP Client: активен (QTI Safe)")
-                      }
-
-                      override fun onServiceDisconnected(profile: Int) {
-                          hfpClientProxy = null
-                          onStatusUpdated("HFP Client: отключен")
-                      }
-                  }, HEADSET_CLIENT)
-              }
-
-              @SuppressLint("MissingPermission")
-              fun setHeadsetDeviceName(newName: String): Boolean {
-                  return try {
-                      adapter?.name = newName
-                      true
-                  } catch (e: Exception) {
-                      false
-                  }
-              }
-
-              @SuppressLint("MissingPermission")
-              fun getDeviceName(): String = adapter?.name ?: "Unknown"
-
-              fun prepareSafeAudioRoute() {
-                  try {
-                      if (audioManager.isBluetoothScoOn) {
-                          audioManager.stopBluetoothSco()
-                      }
-                      audioManager.isSpeakerphoneOn = false
-                  } catch (_: Exception) {
-                  }
-              }
-
-              @SuppressLint("MissingPermission")
-              fun connectToSourceDevice(device: BluetoothDevice) {
-                  prepareSafeAudioRoute()
-                  try {
-                      a2dpSinkProxy?.let { proxy ->
-                          val connectMethod = proxy.javaClass.getMethod("connect", BluetoothDevice::class.java)
-                          connectMethod.invoke(proxy, device)
-                      }
-                      hfpClientProxy?.let { proxy ->
-                          val connectMethod = proxy.javaClass.getMethod("connect", BluetoothDevice::class.java)
-                          connectMethod.invoke(proxy, device)
-                      }
-                  } catch (e: Exception) {
-                      e.printStackTrace()
-                  }
-              }
-
-              @SuppressLint("MissingPermission")
-              fun answerIncomingCall(device: BluetoothDevice): Boolean {
-                  return try {
-                      val proxy = hfpClientProxy ?: return false
-                      val acceptCall = proxy.javaClass.getMethod("acceptCall", BluetoothDevice::class.java, Int::class.javaPrimitiveType)
-                      acceptCall.invoke(proxy, device, 0)
-                      true
-                  } catch (e: Exception) {
-                      false
-                  }
-              }
-
-              @SuppressLint("MissingPermission")
-              fun rejectOrHangupCall(device: BluetoothDevice): Boolean {
-                  return try {
-                      val proxy = hfpClientProxy ?: return false
-                      val terminateCall = proxy.javaClass.getMethod("terminateCall", BluetoothDevice::class.java, Int::class.javaPrimitiveType)
-                      terminateCall.invoke(proxy, device, 0)
-                      true
-                  } catch (e: Exception) {
-                      false
-                  }
-              }
-
-              @SuppressLint("MissingPermission")
-              fun getConnectedDevices(): List<BluetoothDevice> {
-                  val list = mutableListOf<BluetoothDevice>()
-                  a2dpSinkProxy?.connectedDevices?.let { list.addAll(it) }
-                  hfpClientProxy?.connectedDevices?.forEach { dev ->
-                      if (list.none { it.address == dev.address }) list.add(dev)
-                  }
-                  return list
-              }
-
-              fun getDiagnosticsReport(): String {
-                  val sb = StringBuilder()
-                  sb.appendLine("Bluetooth: ${if (adapter?.isEnabled == true) "ВКЛ" else "ВЫКЛ"}")
-                  sb.appendLine("Имя гарнитуры: ${getDeviceName()}")
-                  sb.appendLine("Модуль v2.5: ${if (ModuleManager.isModuleInstalled()) "Установлен" else "Не установлен"}")
-                  sb.appendLine("A2DP Sink (11): ${if (a2dpSinkProxy != null) "OK" else "Нет"}")
-                  sb.appendLine("HFP Client (16): ${if (hfpClientProxy != null) "OK" else "Нет"}")
-
-                  val wbsProp = ModuleManager.runRootCommand("getprop persist.vendor.bt.hfp.wbs").trim()
-                  val a2dpProp = ModuleManager.runRootCommand("getprop bluetooth.profile.a2dp.sink.enabled").trim()
-                  val hfpProp = ModuleManager.runRootCommand("getprop bluetooth.profile.hfp.hf.enabled").trim()
-
-                  sb.appendLine("prop a2dp.sink: ${a2dpProp.ifEmpty { "не задано" }}")
-                  sb.appendLine("prop hfp.hf: ${hfpProp.ifEmpty { "не задано" }}")
-                  sb.appendLine("prop vendor.wbs: ${wbsProp.ifEmpty { "по умолчанию" }}")
-                  return sb.toString()
-              }
-
-              fun release() {
-                  a2dpSinkProxy?.let { adapter?.closeProfileProxy(A2DP_SINK, it) }
-                  hfpClientProxy?.let { adapter?.closeProfileProxy(HEADSET_CLIENT, it) }
-              }
-          }
-          EOF
-
+          if [ -f BtHeadsetMode-v2.6-Universal.zip ]; then
+            unzip -o BtHeadsetMode-v2.6-Universal.zip
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -337,58 +25,15 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Generate and Build RRO Overlay APKs (AOSP & Xiaomi)
+      - name: Build Dynamic RRO Overlay APKs (AOSP & Xiaomi)
         run: |
-          mkdir -p overlay/res/values overlay_xiaomi/res/values
-
-          cat << 'EOF' > overlay/AndroidManifest.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://android.com"
-              package="com.example.btheadset.overlay.aosp">
-              <overlay
-                  android:isStatic="true"
-                  android:priority="900"
-                  android:targetPackage="com.android.bluetooth" />
-          </manifest>
-          EOF
-
-          cat << 'EOF' > overlay/res/values/bools.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <bool name="profile_supported_a2dp_sink">true</bool>
-              <bool name="profile_supported_hfpclient">true</bool>
-              <bool name="profile_supported_avrcp_controller">true</bool>
-              <bool name="hfp_client_connection_service_support_emergency_call">false</bool>
-          </resources>
-          EOF
-
-          cat << 'EOF' > overlay_xiaomi/AndroidManifest.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://android.com"
-              package="com.example.btheadset.overlay.xiaomi">
-              <overlay
-                  android:isStatic="true"
-                  android:priority="950"
-                  android:targetPackage="com.xiaomi.bluetooth" />
-          </manifest>
-          EOF
-
-          cat << 'EOF' > overlay_xiaomi/res/values/bools.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <bool name="profile_supported_a2dp_sink">true</bool>
-              <bool name="profile_supported_hfpclient">true</bool>
-              <bool name="profile_supported_avrcp_controller">true</bool>
-          </resources>
-          EOF
-
           BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/34.* | tail -n 1)
           PLATFORM=$ANDROID_HOME/platforms/android-34/android.jar
           mkdir -p build_overlay/compiled app/src/main/assets
 
           keytool -genkey -v -keystore build_overlay/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 
-          # 1. AOSP Overlay
+          # 1. AOSP Dynamic Overlay (android:isStatic="false")
           $BUILD_TOOLS/aapt2 compile --dir overlay/res -o build_overlay/compiled/res_aosp.zip
           $BUILD_TOOLS/aapt2 link \
             -I "$PLATFORM" \
@@ -398,7 +43,7 @@ jobs:
           $BUILD_TOOLS/zipalign -p -f 4 build_overlay/overlay-aosp-unsigned.apk build_overlay/overlay-aosp-aligned.apk
           $BUILD_TOOLS/apksigner sign --ks build_overlay/debug.keystore --ks-pass pass:android --out app/src/main/assets/overlay_aosp.apk build_overlay/overlay-aosp-aligned.apk
 
-          # 2. Xiaomi / MIUI Overlay
+          # 2. Xiaomi / MIUI Dynamic Overlay (android:isStatic="false")
           $BUILD_TOOLS/aapt2 compile --dir overlay_xiaomi/res -o build_overlay/compiled/res_xiaomi.zip
           $BUILD_TOOLS/aapt2 link \
             -I "$PLATFORM" \
@@ -419,5 +64,5 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v5
         with:
-          name: BtHeadsetMode-v2.5-Universal
+          name: BtHeadsetMode-v2.6-Universal
           path: app/build/outputs/apk/debug/app-debug.apk

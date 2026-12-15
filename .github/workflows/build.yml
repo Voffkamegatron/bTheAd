@@ -1,0 +1,65 @@
+name: Build BT Headset Mode v2.5
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build RRO Overlay APKs (AOSP & Xiaomi)
+        run: |
+          BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/34.* | tail -n 1)
+          PLATFORM=$ANDROID_HOME/platforms/android-34/android.jar
+          mkdir -p build_overlay/compiled app/src/main/assets
+
+          keytool -genkey -v -keystore build_overlay/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+
+          # 1. AOSP Overlay
+          $BUILD_TOOLS/aapt2 compile --dir overlay/res -o build_overlay/compiled/res_aosp.zip
+          $BUILD_TOOLS/aapt2 link \
+            -I "$PLATFORM" \
+            --manifest overlay/AndroidManifest.xml \
+            -o build_overlay/overlay-aosp-unsigned.apk \
+            build_overlay/compiled/res_aosp.zip
+          $BUILD_TOOLS/zipalign -p -f 4 build_overlay/overlay-aosp-unsigned.apk build_overlay/overlay-aosp-aligned.apk
+          $BUILD_TOOLS/apksigner sign --ks build_overlay/debug.keystore --ks-pass pass:android --out app/src/main/assets/overlay_aosp.apk build_overlay/overlay-aosp-aligned.apk
+
+          # 2. Xiaomi / MIUI Overlay
+          $BUILD_TOOLS/aapt2 compile --dir overlay_xiaomi/res -o build_overlay/compiled/res_xiaomi.zip
+          $BUILD_TOOLS/aapt2 link \
+            -I "$PLATFORM" \
+            --manifest overlay_xiaomi/AndroidManifest.xml \
+            -o build_overlay/overlay-xiaomi-unsigned.apk \
+            build_overlay/compiled/res_xiaomi.zip
+          $BUILD_TOOLS/zipalign -p -f 4 build_overlay/overlay-xiaomi-unsigned.apk build_overlay/overlay-xiaomi-aligned.apk
+          $BUILD_TOOLS/apksigner sign --ks build_overlay/debug.keystore --ks-pass pass:android --out app/src/main/assets/overlay_xiaomi.apk build_overlay/overlay-xiaomi-aligned.apk
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.5'
+
+      - name: Build App APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BtHeadsetMode-v2.5-Universal
+          path: app/build/outputs/apk/debug/app-debug.apk

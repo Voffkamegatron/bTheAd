@@ -16,6 +16,166 @@ jobs:
       - name: Unzip project
         run: unzip -o BtHeadsetMode-v2.5-Universal.zip
 
+      - name: Fix ModuleManager.kt
+        run: |
+          cat << 'EOF' > app/src/main/java/com/example/btheadset/ModuleManager.kt
+          package com.example.btheadset
+
+          import android.content.Context
+          import java.io.DataOutputStream
+          import java.io.File
+
+          object ModuleManager {
+              private const val MODULE_ID = "bt_headset_universal"
+              private const val MODULE_DIR = "/data/adb/modules/$MODULE_ID"
+
+              fun isRootAvailable(): Boolean {
+                  return try {
+                      val process = Runtime.getRuntime().exec("su")
+                      val os = DataOutputStream(process.outputStream)
+                      os.writeBytes("id\nexit\n")
+                      os.flush()
+                      process.waitFor() == 0
+                  } catch (e: Exception) {
+                      false
+                  }
+              }
+
+              fun isModuleInstalled(): Boolean {
+                  return runRootCommand("[ -d $MODULE_DIR ] && echo yes || echo no").trim() == "yes"
+              }
+
+              fun installUniversalModule(context: Context): Pair<Boolean, String> {
+                  try {
+                      extractAssetIfExists(context, "overlay_aosp.apk", "/data/local/tmp/BtOverlayAOSP.apk")
+                      extractAssetIfExists(context, "overlay_xiaomi.apk", "/data/local/tmp/BtOverlayXiaomi.apk")
+
+                      val script = """
+                          mkdir -p $MODULE_DIR/system/product/overlay
+                          mkdir -p $MODULE_DIR/system/vendor/overlay
+
+                          cat << 'EOM' > $MODULE_DIR/module.prop
+          id=$MODULE_ID
+          name=BT Headset Mode Universal (v2.5 + QTI Fix)
+          version=v2.5
+          versionCode=25
+          author=BtHeadsetApp
+          description=Enables A2DP Sink & HFP Client on AOSP/MIUI with QTI bta_dm_pm_cback UBSan crash fix.
+          EOM
+
+                          cat << 'EOM' > $MODULE_DIR/system.prop
+          bluetooth.profile.a2dp.sink.enabled=true
+          bluetooth.profile.hfp.hf.enabled=true
+          bluetooth.profile.avrcp.controller.enabled=true
+          persist.vendor.bt.hfp.wbs=false
+          persist.bluetooth.hfp.wbs=false
+          persist.vendor.qcom.bluetooth.scram.enabled=false
+          persist.vendor.qcom.bluetooth.soc=cherokee
+          persist.vendor.btstack.enable.splita2dp=false
+          EOM
+
+                          cat << 'EOM' > $MODULE_DIR/post-fs-data.sh
+          #!/system/bin/sh
+          MODDIR=${'$'}{0%/*}
+
+          for CONF in /system/etc/bluetooth/bt_stack.conf /vendor/etc/bluetooth/bt_stack.conf; do
+              if [ -f "${'$'}CONF" ]; then
+                  TARGET="${'$'}MODDIR${'$'}CONF"
+                  mkdir -p "${'$'}(dirname "${'$'}TARGET")"
+                  cp -f "${'$'}CONF" "${'$'}TARGET"
+                  sed -i '/DisableSniffMode/d' "${'$'}TARGET"
+                  sed -i '/TraceConf/d' "${'$'}TARGET"
+                  echo "DisableSniffMode=true" >> "${'$'}TARGET"
+                  echo "TraceConf=false" >> "${'$'}TARGET"
+                  chmod 0644 "${'$'}TARGET"
+              fi
+          done
+          EOM
+                          chmod 0755 $MODULE_DIR/post-fs-data.sh
+
+                          if [ -f /data/local/tmp/BtOverlayAOSP.apk ]; then
+                              cp -f /data/local/tmp/BtOverlayAOSP.apk $MODULE_DIR/system/product/overlay/BtHeadsetOverlayAOSP.apk
+                              chmod 0644 $MODULE_DIR/system/product/overlay/BtHeadsetOverlayAOSP.apk
+                          fi
+
+                          if [ -f /data/local/tmp/BtOverlayXiaomi.apk ]; then
+                              cp -f /data/local/tmp/BtOverlayXiaomi.apk $MODULE_DIR/system/vendor/overlay/BtHeadsetOverlayXiaomi.apk
+                              chmod 0644 $MODULE_DIR/system/vendor/overlay/BtHeadsetOverlayXiaomi.apk
+                          fi
+
+                          rm -f /data/local/tmp/BtOverlayAOSP.apk /data/local/tmp/BtOverlayXiaomi.apk
+                          chcon -R u:object_r:system_file:s0 $MODULE_DIR 2>/dev/null || true
+                      """.trimIndent()
+
+                      runRootCommand(script)
+
+                      return if (isModuleInstalled()) {
+                          Pair(true, "Модуль v2.5 (с фиксом QTI HFP) установлен. Перезагрузите смартфон.")
+                      } else {
+                          Pair(false, "Не удалось записать файлы модуля в /data/adb/modules.")
+                      }
+                  } catch (e: Exception) {
+                      return Pair(false, "Ошибка установки: ${e.message}")
+                  }
+              }
+
+              private fun extractAssetIfExists(context: Context, assetName: String, destPath: String) {
+                  try {
+                      context.assets.open(assetName).use { input ->
+                          val tmp = File(context.cacheDir, assetName)
+                          tmp.outputStream().use { output -> input.copyTo(output) }
+                          runRootCommand("cp -f ${tmp.absolutePath} $destPath")
+                      }
+                  } catch (_: Exception) {
+                  }
+              }
+
+              fun uninstallModuleAndCleanCache(): Pair<Boolean, String> {
+                  return try {
+                      val cmd = """
+                          rm -rf $MODULE_DIR
+                          rm -rf /data/system/package_cache/*
+                          rm -rf /data/misc/bluedroid/*
+                          rm -rf /data/misc/bluetooth/*
+                      """.trimIndent()
+                      runRootCommand(cmd)
+                      Pair(true, "Модуль удалён, кэш пакетов и Bluetooth очищен. Перезагрузите телефон.")
+                  } catch (e: Exception) {
+                      Pair(false, "Ошибка удаления: ${e.message}")
+                  }
+              }
+
+              fun cleanBluetoothCacheOnly() {
+                  runRootCommand("killall com.android.bluetooth 2>/dev/null; rm -rf /data/misc/bluedroid/* /data/misc/bluetooth/*")
+              }
+
+              fun rebootDevice() {
+                  runRootCommand("svc power reboot || reboot")
+              }
+
+              fun runRootCommand(command: String): String {
+                  val output = StringBuilder()
+                  try {
+                      val process = Runtime.getRuntime().exec("su")
+                      val os = DataOutputStream(process.outputStream)
+                      os.writeBytes("$command\nexit\n")
+                      os.flush()
+                      process.inputStream.bufferedReader().use { reader ->
+                          var line: String?
+                          while (reader.readLine().also { line = it } != null) {
+                              output.append(line).append("\n")
+                          }
+                      }
+                      process.waitFor()
+                  } catch (e: Exception) {
+                      output.append("ERR: ${e.message}")
+                  }
+                  return output.toString()
+              }
+          }
+          EOF
+
+
       - name: Set up JDK 17
         uses: actions/setup-java@v5
         with:

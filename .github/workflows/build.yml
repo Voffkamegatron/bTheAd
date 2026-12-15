@@ -19,8 +19,51 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Build RRO Overlay APKs (AOSP & Xiaomi)
+      - name: Generate and Build RRO Overlay APKs (AOSP & Xiaomi)
         run: |
+          mkdir -p overlay/res/values overlay_xiaomi/res/values
+
+          cat << 'EOF' > overlay/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://android.com"
+              package="com.example.btheadset.overlay.aosp">
+              <overlay
+                  android:isStatic="true"
+                  android:priority="900"
+                  android:targetPackage="com.android.bluetooth" />
+          </manifest>
+          EOF
+
+          cat << 'EOF' > overlay/res/values/bools.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <bool name="profile_supported_a2dp_sink">true</bool>
+              <bool name="profile_supported_hfpclient">true</bool>
+              <bool name="profile_supported_avrcp_controller">true</bool>
+              <bool name="hfp_client_connection_service_support_emergency_call">false</bool>
+          </resources>
+          EOF
+
+          cat << 'EOF' > overlay_xiaomi/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://android.com"
+              package="com.example.btheadset.overlay.xiaomi">
+              <overlay
+                  android:isStatic="true"
+                  android:priority="950"
+                  android:targetPackage="com.xiaomi.bluetooth" />
+          </manifest>
+          EOF
+
+          cat << 'EOF' > overlay_xiaomi/res/values/bools.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <bool name="profile_supported_a2dp_sink">true</bool>
+              <bool name="profile_supported_hfpclient">true</bool>
+              <bool name="profile_supported_avrcp_controller">true</bool>
+          </resources>
+          EOF
+
           BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/34.* | tail -n 1)
           PLATFORM=$ANDROID_HOME/platforms/android-34/android.jar
           mkdir -p build_overlay/compiled app/src/main/assets
